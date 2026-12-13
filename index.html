@@ -1,0 +1,794 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+<meta name="color-scheme" content="dark only" />
+<link rel="icon" href="data:," />
+<title>Space Blasters</title>
+<script id="hatch-space-target">
+  (() => {
+    const params = new URLSearchParams(location.hash.slice(1));
+    const root = document.documentElement;
+    const target = params.get("hatch_target");
+    if (target === "tv" || target === "charm") root.dataset.hatchTarget = target;
+    const widget = params.get("hatch_view") === "widget";
+    root.dataset.hatchView = widget ? "widget" : "app";
+    if (widget) {
+      root.dataset.hatchWidget = params.get("hatch_widget") || "default";
+      root.dataset.hatchInstance = params.get("hatch_instance") || "";
+      const sizes = ["small", "medium", "large", "watch", "watch_round"];
+      root.dataset.hatchSize = sizes.includes(params.get("hatch_size")) ? params.get("hatch_size") : "small";
+      const style = document.createElement("style");
+      style.textContent = 'html[data-hatch-view="widget"], html[data-hatch-view="widget"] body { background: transparent; }';
+      document.head.prepend(style);
+    }
+  })();
+</script>
+<style>
+  :root{
+    --ink:#e8fff4;
+    --dim:#9fd8bb;
+    --neon:#39ff8e;
+    --cyan:#37e6ff;
+    --magenta:#ff4fd8;
+    --amber:#ffd23e;
+    --danger:#ff5252;
+    --panel:rgba(4,22,14,.92);
+  }
+  *{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body{ height:100%; }
+  body{
+    margin:0; background:#000; color:var(--ink);
+    font-family:ui-monospace,"SF Mono","Cascadia Mono",Menlo,Consolas,monospace;
+    overflow:hidden;
+    touch-action:none; user-select:none; -webkit-user-select:none;
+  }
+
+  /* 480×480 stage, centred and scaled by JS (Charm frame rule) */
+  #frame{
+    position:fixed; left:50%; top:50%;
+    width:480px; height:480px;
+    transform:translate(-50%,-50%) scale(1);
+    background:#000;
+    overflow:hidden;
+  }
+  canvas#game{
+    position:absolute; inset:0; width:480px; height:480px; display:block;
+    touch-action:none;
+  }
+
+  /* ---------- overlays (kept inside the Charm safe box: 48–432) ---------- */
+  .overlay{
+    position:absolute; left:48px; right:48px; top:78px; bottom:50px;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    text-align:center; gap:11px; z-index:5;
+  }
+  .overlay.hidden{ display:none; }
+  .title{
+    font-size:38px; font-weight:800; line-height:1.05; letter-spacing:2px;
+    color:var(--neon); text-shadow:0 0 18px rgba(57,255,142,.55);
+    margin:0;
+  }
+  .title .row2{ color:var(--cyan); text-shadow:0 0 18px rgba(55,230,255,.55); }
+  .subtitle{ font-size:19px; line-height:1.45; color:var(--ink); margin:0; max-width:340px; }
+  .hint{ font-size:15px; line-height:1.5; color:var(--dim); margin:0; max-width:340px; }
+  .bigbtn{
+    appearance:none; border:3px solid var(--neon); background:rgba(57,255,142,.12);
+    color:var(--neon); font:inherit; font-weight:800; letter-spacing:2px;
+    font-size:24px; min-width:220px; min-height:96px; padding:18px 28px;
+    border-radius:20px; cursor:pointer;
+  }
+  .bigbtn:active{ background:rgba(57,255,142,.32); color:#03130a; }
+  .pickerLabel{ font-size:15px; letter-spacing:2px; color:var(--dim); margin:0; }
+  .pickerLabel b{ color:var(--ink); }
+  .swatches{ display:flex; gap:10px; justify-content:center; }
+  .swatch{
+    appearance:none; width:56px; height:56px; border-radius:50%;
+    border:3px solid rgba(255,255,255,.28); cursor:pointer; padding:0;
+  }
+  .swatch.sel{
+    border-color:#fff;
+    box-shadow:0 0 0 3px rgba(255,255,255,.35), 0 0 16px rgba(255,255,255,.45);
+  }
+  .statline{ font-size:20px; color:var(--ink); margin:0; }
+  .statline b{ color:var(--amber); font-size:28px; }
+  #levelBanner{
+    position:absolute; left:48px; right:48px; top:196px; z-index:5;
+    text-align:center; pointer-events:none;
+  }
+  #levelBanner.hidden{ display:none; }
+  #levelBanner .lvl{
+    font-size:40px; font-weight:800; letter-spacing:3px; color:var(--amber);
+    text-shadow:0 0 16px rgba(255,210,62,.6); margin:0;
+  }
+  #levelBanner .sub{ font-size:17px; color:var(--ink); margin:6px 0 0; }
+
+</style>
+</head>
+<body>
+<div id="frame">
+  <canvas id="game" width="480" height="480" aria-label="Space Blasters game. Drag left or right to move your ship."></canvas>
+
+  <!-- START -->
+  <div class="overlay" id="menuOverlay">
+    <h1 class="title">SPACE<br><span class="row2">BLASTERS</span></h1>
+    <p class="pickerLabel">YOUR MUSE COLOR: <b id="themeName">JOLLY</b></p>
+    <div class="swatches" id="swatches"></div>
+    <p class="hint">Drag to steer — ship fires on its own. Catch the +100 for an extra life. 3 ships.</p>
+    <button class="bigbtn" id="startBtn" type="button">▶ START</button>
+  </div>
+
+  <!-- LEVEL BANNER -->
+  <div id="levelBanner" class="hidden">
+    <p class="lvl" id="levelText">LEVEL 1</p>
+    <p class="sub" id="levelSub">Get ready…</p>
+  </div>
+
+  <!-- GAME OVER -->
+  <div class="overlay hidden" id="overOverlay">
+    <h1 class="title" style="color:var(--danger); text-shadow:0 0 18px rgba(255,82,82,.55)">GAME<br>OVER</h1>
+    <p class="statline">Score <b id="finalScore">0</b></p>
+    <p class="statline" style="font-size:17px; color:var(--dim)">Reached level <span id="finalLevel">1</span> · Best <span id="bestScore">0</span></p>
+    <button class="bigbtn" id="againBtn" type="button">↻ PLAY AGAIN</button>
+  </div>
+
+</div>
+
+<script>
+(function(){
+  "use strict";
+  var W = 480, H = 480;
+  var canvas = document.getElementById('game');
+  var ctx = canvas.getContext('2d');
+  var frame = document.getElementById('frame');
+  var menuOverlay = document.getElementById('menuOverlay');
+  var overOverlay = document.getElementById('overOverlay');
+  var levelBanner = document.getElementById('levelBanner');
+  var levelText = document.getElementById('levelText');
+  var levelSub = document.getElementById('levelSub');
+
+  /* ================================================================
+     MUSE_CONFIG — sharing or forking this game? Start here.
+     ----------------------------------------------------------------
+     A Charm Space can't read the Muse avatar or theme stored on
+     someone else's device (there's no API for it), so the ship's
+     Muse colors live in this one block instead. Change the three
+     hex values below to match YOUR Muse and the whole ship
+     re-themes: hull, wing shading, cockpit, shield ring, explosion
+     and the HUD life-ships. These values also set which preset the
+     start-screen color picker starts on. (The +100 health pickup
+     is deliberately generic and is NOT themed.)
+     ================================================================ */
+  var MUSE_CONFIG = {
+    primary: '#2fbf63',  // main Muse color — the ship's hull (Jolly's hoodie green)
+    accent:  '#ffd23e',  // secondary pop — wing lights + explosion sparks
+    face:    '#ffe3c2'   // warm face tone — the ship's cockpit
+  };
+
+  // Start-screen picker presets. Add your own here the same way.
+  var MUSE_PRESETS = [
+    { name:'Jolly',  primary:'#2fbf63', accent:'#ffd23e', face:'#ffe3c2' },
+    { name:'Sky',    primary:'#35a7e8', accent:'#ffd23e', face:'#ffe3c2' },
+    { name:'Berry',  primary:'#ff4fd8', accent:'#37e6ff', face:'#ffd9e8' },
+    { name:'Solar',  primary:'#ffb52e', accent:'#ff5252', face:'#ffe9c9' },
+    { name:'Violet', primary:'#9b6bff', accent:'#37e6ff', face:'#e6d9ff' },
+    { name:'Coral',  primary:'#ff6b4a', accent:'#ffd23e', face:'#ffd9b3' }
+  ];
+
+  function shade(hex, f){
+    var n = parseInt(hex.slice(1), 16);
+    var r = Math.round(((n >> 16) & 255) * f), g = Math.round(((n >> 8) & 255) * f), b = Math.round((n & 255) * f);
+    return 'rgb(' + r + ',' + g + ',' + b + ')';
+  }
+  function hexA(hex, a){
+    var n = parseInt(hex.slice(1), 16);
+    return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')';
+  }
+  function makeTheme(name, primary, accent, face){
+    return { name:name, primary:primary, dark:shade(primary, 0.55), accent:accent, face:face };
+  }
+  // Active ship theme: starts from MUSE_CONFIG, changed by the picker.
+  var theme = makeTheme('Custom', MUSE_CONFIG.primary, MUSE_CONFIG.accent, MUSE_CONFIG.face);
+  var themePresetIndex = -1;
+  for (var pi = 0; pi < MUSE_PRESETS.length; pi++){
+    if (MUSE_PRESETS[pi].primary.toLowerCase() === MUSE_CONFIG.primary.toLowerCase()){
+      themePresetIndex = pi;
+      theme = makeTheme(MUSE_PRESETS[pi].name, MUSE_PRESETS[pi].primary, MUSE_PRESETS[pi].accent, MUSE_PRESETS[pi].face);
+      break;
+    }
+  }
+
+  /* ---------- Charm frame scaling ---------- */
+  function fit(){
+    var s = Math.min(window.innerWidth, window.innerHeight) / 480;
+    if (!document.documentElement.dataset.hatchTarget) s = Math.min(s, 1.6);
+    frame.style.transform = 'translate(-50%,-50%) scale(' + s + ')';
+  }
+  window.addEventListener('resize', fit);
+  fit();
+
+  document.addEventListener('contextmenu', function(e){ e.preventDefault(); });
+
+  /* ---------- audio (created on first tap, per Charm rules) ---------- */
+  var audioCtx = null, master = null, muted = false;
+  function ensureAudio(){
+    if (audioCtx) { if (audioCtx.state === 'suspended') audioCtx.resume(); return; }
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      audioCtx = new AC();
+      master = audioCtx.createGain();
+      master.gain.value = 0.45;
+      master.connect(audioCtx.destination);
+    } catch(e){ audioCtx = null; }
+  }
+  function beep(freq, dur, type, vol, slideTo){
+    if (!audioCtx || muted) return;
+    try {
+      var t = audioCtx.currentTime;
+      var o = audioCtx.createOscillator();
+      var g = audioCtx.createGain();
+      o.type = type || 'square';
+      o.frequency.setValueAtTime(freq, t);
+      if (slideTo) o.frequency.exponentialRampToValueAtTime(Math.max(30, slideTo), t + dur);
+      g.gain.setValueAtTime(vol || 0.5, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      o.connect(g); g.connect(master);
+      o.start(t); o.stop(t + dur + 0.02);
+    } catch(e){}
+  }
+  function sfx(name){
+    if (name === 'shoot') beep(880, 0.07, 'square', 0.16, 220);
+    else if (name === 'boom') beep(160, 0.28, 'sawtooth', 0.5, 40);
+    else if (name === 'hit') beep(300, 0.4, 'sawtooth', 0.6, 50);
+    else if (name === 'pickup'){ beep(660, 0.1, 'sine', 0.5); setTimeout(function(){ beep(990, 0.16, 'sine', 0.5); }, 90); }
+    else if (name === 'level'){ beep(523, 0.1, 'square', 0.4); setTimeout(function(){ beep(784, 0.14, 'square', 0.4); }, 100); }
+    else if (name === 'alienShoot') beep(340, 0.09, 'square', 0.12, 180);
+  }
+  function buzz(ms){
+    try { if (navigator.vibrate) navigator.vibrate(ms); } catch(e){}
+  }
+
+  /* ---------- game state ---------- */
+  var STATE = { MENU:0, PLAYING:1, LEVELCLEAR:2, OVER:3 };
+  var state = STATE.MENU;
+
+  var score = 0, best = 0, level = 1, lives = 3;
+  var ship = { x: W/2, y: 414, w: 38, h: 26, targetX: W/2, invulnUntil: 0, deadUntil: 0 };
+  var bullets = [];       // player bullets
+  var alienBullets = [];  // alien bullets (level 2+)
+  var aliens = [];
+  var particles = [];
+  var pickups = [];
+  var stars = [];
+  var formation = { dx: 0, dy: 0, dir: 1, speed: 24, cols: 0, rows: 0, baseX: 0, baseY: 0 };
+  var fireTimer = 0, alienFireTimer = 1.2, pickupTimer = 11, elapsed = 0;
+  var keys = { left:false, right:false };
+  var pointerActive = false, pointerOffset = 0;
+
+  for (var i = 0; i < 80; i++) stars.push({ x: Math.random()*W, y: Math.random()*H, s: Math.random()*1.8+0.4, v: Math.random()*22+8 });
+
+  var ROW_COLORS = ['#ff4fd8', '#b26bff', '#37e6ff', '#39ff8e', '#ffd23e'];
+
+  function levelConfig(lv){
+    return {
+      cols: Math.min(5 + Math.floor((lv-1)/1), 7),
+      rows: Math.min(3 + Math.floor((lv-1)/1), 5),
+      hSpeed: 24 + (lv-1)*9,
+      drop: 13 + Math.min((lv-1)*1.5, 8),
+      alienFireEvery: lv < 2 ? 0 : Math.max(0.45, 1.15 - (lv-1)*0.14),
+      alienBulletSpeed: 165 + (lv-1)*22
+    };
+  }
+
+  function buildWave(lv){
+    var cfg = levelConfig(lv);
+    aliens = [];
+    var aw = 34, ah = 26, gapX = 14, gapY = 16;
+    var totalW = cfg.cols*aw + (cfg.cols-1)*gapX;
+    formation.cols = cfg.cols; formation.rows = cfg.rows;
+    formation.baseX = (W - totalW)/2;
+    formation.baseY = 92;
+    formation.dx = 0; formation.dy = 0; formation.dir = 1;
+    formation.speed = cfg.hSpeed;
+    formation.drop = cfg.drop;
+    formation.cfg = cfg;
+    for (var r = 0; r < cfg.rows; r++){
+      for (var c = 0; c < cfg.cols; c++){
+        aliens.push({
+          col: c, row: r,
+          x: formation.baseX + c*(aw+gapX),
+          y: formation.baseY + r*(ah+gapY),
+          w: aw, h: ah,
+          color: ROW_COLORS[r % ROW_COLORS.length],
+          alive: true,
+          wob: Math.random()*Math.PI*2
+        });
+      }
+    }
+    bullets = []; alienBullets = []; pickups = [];
+    fireTimer = 0; alienFireTimer = 1.4;
+  }
+
+  function startGame(){
+    ensureAudio();
+    score = 0; level = 1; lives = 3;
+    ship.x = W/2; ship.targetX = W/2; ship.invulnUntil = 0; ship.deadUntil = 0;
+    particles = [];
+    buildWave(level);
+    state = STATE.PLAYING;
+    menuOverlay.classList.add('hidden');
+    overOverlay.classList.add('hidden');
+    showLevelBanner();
+  }
+
+  function showLevelBanner(){
+    levelText.textContent = 'LEVEL ' + level;
+    var subs = { 1:'They come in peace. Shoot anyway.', 2:'They shoot back now — keep moving!' };
+    levelSub.textContent = subs[level] || (level >= 5 ? 'Full swarm. Good luck, pilot.' : 'Faster. Lower. Angrier.');
+    levelBanner.classList.remove('hidden');
+    setTimeout(function(){ levelBanner.classList.add('hidden'); }, 1500);
+  }
+
+  function nextLevel(){
+    level++;
+    buildWave(level);
+    ship.invulnUntil = elapsed + 1;
+    state = STATE.PLAYING;
+    sfx('level');
+    showLevelBanner();
+    pickupTimer = Math.min(pickupTimer, 9);
+  }
+
+  function explode(x, y, color, n, power){
+    for (var i = 0; i < n; i++){
+      var a = Math.random()*Math.PI*2, sp = (Math.random()*0.7+0.3)*(power||120);
+      particles.push({ x:x, y:y, vx:Math.cos(a)*sp, vy:Math.sin(a)*sp - 20, life:0.55+Math.random()*0.3, t:0, color:color, size:2+Math.random()*3 });
+    }
+  }
+
+  function loseLife(){
+    lives--;
+    sfx('hit'); buzz(25);
+    explode(ship.x, ship.y, theme.primary, 26, 170);
+    explode(ship.x, ship.y, theme.accent, 14, 120);
+    bullets = []; alienBullets = [];
+    if (lives <= 0){
+      state = STATE.OVER;
+      if (score > best) best = score;
+      document.getElementById('finalScore').textContent = score;
+      document.getElementById('finalLevel').textContent = level;
+      document.getElementById('bestScore').textContent = best;
+      overOverlay.classList.remove('hidden');
+      return;
+    }
+    ship.deadUntil = elapsed + 0.9;
+    ship.invulnUntil = elapsed + 0.9 + 2.0;
+    ship.x = W/2; ship.targetX = W/2;
+    // push the swarm back up a little so respawn isn't instant death
+    formation.dy = Math.max(0, formation.dy - 46);
+  }
+
+  /* ---------- input ---------- */
+  function pointerX(clientX){
+    var r = canvas.getBoundingClientRect();
+    return (clientX - r.left) * (W / r.width);
+  }
+  canvas.addEventListener('pointerdown', function(e){
+    ensureAudio();
+    pointerActive = true;
+    pointerOffset = ship.x - pointerX(e.clientX);
+    // only snap if the grab is wild (first touch far from ship) — keep the offset small
+    if (Math.abs(pointerOffset) > 70) pointerOffset = 0;
+    try { canvas.setPointerCapture(e.pointerId); } catch(err){}
+    e.preventDefault();
+  });
+  canvas.addEventListener('pointermove', function(e){
+    if (!pointerActive) return;
+    ship.targetX = pointerX(e.clientX) + pointerOffset;
+    e.preventDefault();
+  });
+  function endPointer(){ pointerActive = false; }
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+
+  window.addEventListener('keydown', function(e){
+    if (e.key === 'ArrowLeft' || e.key === 'a') keys.left = true;
+    if (e.key === 'ArrowRight' || e.key === 'd') keys.right = true;
+    if ((e.key === ' ' || e.key === 'Enter') && state !== STATE.PLAYING && state !== STATE.LEVELCLEAR) startGame();
+  });
+  window.addEventListener('keyup', function(e){
+    if (e.key === 'ArrowLeft' || e.key === 'a') keys.left = false;
+    if (e.key === 'ArrowRight' || e.key === 'd') keys.right = false;
+  });
+  document.addEventListener('visibilitychange', function(){ last = performance.now(); });
+
+  document.getElementById('startBtn').addEventListener('click', startGame);
+  document.getElementById('againBtn').addEventListener('click', startGame);
+
+  /* ---------- Muse color picker (start screen) ---------- */
+  var swatchBox = document.getElementById('swatches');
+  var themeNameEl = document.getElementById('themeName');
+  function markSelectedSwatch(){
+    themeNameEl.textContent = theme.name.toUpperCase();
+    for (var i = 0; i < swatchBox.children.length; i++){
+      swatchBox.children[i].classList.toggle('sel', i === themePresetIndex);
+    }
+  }
+  MUSE_PRESETS.forEach(function(p, idx){
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'swatch';
+    b.style.background = p.primary;
+    b.setAttribute('aria-label', 'Muse color: ' + p.name);
+    b.addEventListener('click', function(){
+      ensureAudio();
+      themePresetIndex = idx;
+      theme = makeTheme(p.name, p.primary, p.accent, p.face);
+      markSelectedSwatch();
+      beep(720, 0.06, 'sine', 0.3);
+    });
+    swatchBox.appendChild(b);
+  });
+  markSelectedSwatch();
+
+  /* ---------- update ---------- */
+  function update(dt){
+    elapsed += dt;
+    // starfield always drifts
+    for (var i = 0; i < stars.length; i++){
+      var st = stars[i];
+      st.y += st.v * dt * (state === STATE.PLAYING ? 1.6 : 0.5);
+      if (st.y > H){ st.y = -2; st.x = Math.random()*W; }
+    }
+    // particles always update
+    for (var p = particles.length-1; p >= 0; p--){
+      var pt = particles[p]; pt.t += dt;
+      pt.x += pt.vx*dt; pt.y += pt.vy*dt; pt.vy += 130*dt;
+      if (pt.t >= pt.life) particles.splice(p,1);
+    }
+    if (state !== STATE.PLAYING) return;
+
+    var now = elapsed;
+    var shipAlive = now >= ship.deadUntil;
+
+    // ship movement
+    if (keys.left) ship.targetX -= 330*dt;
+    if (keys.right) ship.targetX += 330*dt;
+    ship.targetX = Math.max(30, Math.min(W-30, ship.targetX));
+    var dxs = ship.targetX - ship.x;
+    ship.x += dxs * Math.min(1, dt*22);
+    ship.x = Math.max(24, Math.min(W-24, ship.x));
+
+    // auto-fire
+    if (shipAlive){
+      fireTimer -= dt;
+      if (fireTimer <= 0){
+        fireTimer = 0.19;
+        bullets.push({ x: ship.x, y: ship.y - 18, vy: -430 });
+        sfx('shoot');
+      }
+    }
+    for (var b = bullets.length-1; b >= 0; b--){
+      bullets[b].y += bullets[b].vy*dt;
+      if (bullets[b].y < -12) bullets.splice(b,1);
+    }
+
+    // formation movement
+    var cfg = formation.cfg;
+    formation.dx += formation.dir * formation.speed * dt;
+    var minX = Infinity, maxX = -Infinity, maxY = -Infinity, aliveCount = 0;
+    for (var a = 0; a < aliens.length; a++){
+      var al = aliens[a];
+      if (!al.alive) continue;
+      aliveCount++;
+      var ax = al.x + formation.dx, ay = al.y + formation.dy;
+      if (ax < minX) minX = ax;
+      if (ax + al.w > maxX) maxX = ax + al.w;
+      if (ay + al.h > maxY) maxY = ay + al.h;
+    }
+    if (aliveCount === 0){
+      state = STATE.LEVELCLEAR;
+      score += 50 * level;
+      setTimeout(nextLevel, 900);
+      return;
+    }
+    if (minX < 14 && formation.dir < 0){ formation.dir = 1; formation.dy += formation.drop; }
+    else if (maxX > W-14 && formation.dir > 0){ formation.dir = -1; formation.dy += formation.drop; }
+
+    // aliens reached the deck
+    if (maxY >= ship.y - 6 && shipAlive){ loseLife(); return; }
+
+    // alien fire (level 2+)
+    if (cfg && cfg.alienFireEvery > 0){
+      alienFireTimer -= dt;
+      if (alienFireTimer <= 0){
+        alienFireTimer = cfg.alienFireEvery * (0.6 + Math.random()*0.7);
+        // pick a random bottom-most living alien per column
+        var shooters = {};
+        for (var s2 = 0; s2 < aliens.length; s2++){
+          var cand = aliens[s2];
+          if (!cand.alive) continue;
+          if (!shooters[cand.col] || cand.row > shooters[cand.col].row) shooters[cand.col] = cand;
+        }
+        var cols = Object.keys(shooters);
+        if (cols.length){
+          var pick = shooters[cols[Math.floor(Math.random()*cols.length)]];
+          alienBullets.push({ x: pick.x + formation.dx + pick.w/2, y: pick.y + formation.dy + pick.h + 2, vy: cfg.alienBulletSpeed });
+          sfx('alienShoot');
+        }
+      }
+    }
+    for (var ab = alienBullets.length-1; ab >= 0; ab--){
+      alienBullets[ab].y += alienBullets[ab].vy*dt;
+      if (alienBullets[ab].y > H+12) alienBullets.splice(ab,1);
+    }
+
+    // extra-life pickup drops
+    pickupTimer -= dt;
+    if (pickupTimer <= 0){
+      pickupTimer = 11 + Math.random()*7;
+      if (lives < 5 && pickups.length === 0){
+        pickups.push({ x: 50 + Math.random()*(W-100), y: -20, vy: 74, t: 0 });
+      }
+    }
+    for (var pk = pickups.length-1; pk >= 0; pk--){
+      var item = pickups[pk]; item.y += item.vy*dt; item.t += dt;
+      if (item.y > H+24){ pickups.splice(pk,1); continue; }
+      if (shipAlive && Math.abs(item.x - ship.x) < 34 && Math.abs(item.y - ship.y) < 30){
+        pickups.splice(pk,1);
+        if (lives < 5){ lives++; }
+        score += 25;
+        sfx('pickup'); buzz(12);
+        explode(ship.x, ship.y - 16, '#ff6b81', 12, 80);
+      }
+    }
+
+    // bullet vs alien
+    for (var bi = bullets.length-1; bi >= 0; bi--){
+      var bul = bullets[bi], hit = false;
+      for (var ai = 0; ai < aliens.length; ai++){
+        var alien = aliens[ai];
+        if (!alien.alive) continue;
+        var axx = alien.x + formation.dx, ayy = alien.y + formation.dy;
+        if (bul.x >= axx - 2 && bul.x <= axx + alien.w + 2 && bul.y >= ayy - 4 && bul.y <= ayy + alien.h + 2){
+          alien.alive = false; hit = true;
+          score += 10 + (formation.rows - alien.row) * 2;
+          explode(axx + alien.w/2, ayy + alien.h/2, alien.color, 10, 110);
+          sfx('boom');
+          break;
+        }
+      }
+      if (hit) bullets.splice(bi,1);
+    }
+
+    if (shipAlive && now >= ship.invulnUntil){
+      // alien bullet vs ship
+      for (var abi = alienBullets.length-1; abi >= 0; abi--){
+        var abul = alienBullets[abi];
+        if (Math.abs(abul.x - ship.x) < 17 && abul.y > ship.y - 14 && abul.y < ship.y + 14){
+          alienBullets.splice(abi,1);
+          loseLife(); return;
+        }
+      }
+      // alien body vs ship
+      for (var ci = 0; ci < aliens.length; ci++){
+        var cal = aliens[ci];
+        if (!cal.alive) continue;
+        var cx = cal.x + formation.dx, cy = cal.y + formation.dy;
+        if (Math.abs(cx + cal.w/2 - ship.x) < (cal.w/2 + 16) && Math.abs(cy + cal.h/2 - ship.y) < (cal.h/2 + 12)){
+          cal.alive = false;
+          loseLife(); return;
+        }
+      }
+    }
+  }
+
+  /* ---------- drawing ---------- */
+  var INVADER = [
+    "00100000100",
+    "00010001000",
+    "00111111100",
+    "01101110110",
+    "11111111111",
+    "10111111101",
+    "10100000101",
+    "00011011000"
+  ];
+  function drawAlien(x, y, w, h, color, t){
+    var cell = w / 11;
+    var legSwap = Math.floor(t*2.2) % 2 === 0;
+    ctx.fillStyle = color;
+    for (var r = 0; r < 8; r++){
+      var rowStr = INVADER[r];
+      if (r === 7 && legSwap) rowStr = "01100000110";
+      for (var c = 0; c < 11; c++){
+        if (rowStr.charAt(c) === '1') ctx.fillRect(x + c*cell, y + r*(h/8), cell + 0.6, (h/8) + 0.6);
+      }
+    }
+  }
+
+  function drawShip(x, y, blinkOff, t){
+    if (blinkOff) return;
+    ctx.save();
+    ctx.translate(x, y);
+    // flame
+    var fl = 8 + Math.sin(t*32)*3 + Math.random()*3;
+    ctx.fillStyle = '#ff9a3e';
+    ctx.beginPath(); ctx.moveTo(-6, 13); ctx.lineTo(0, 13 + fl); ctx.lineTo(6, 13); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#ffd23e';
+    ctx.beginPath(); ctx.moveTo(-3, 13); ctx.lineTo(0, 13 + fl*0.6); ctx.lineTo(3, 13); ctx.closePath(); ctx.fill();
+    // body — painted in the active Muse theme (see MUSE_CONFIG):
+    // primary hull, darker shaded wings, warm face-tone cockpit, and
+    // tiny glowing light dots along the wings in the accent color.
+    // cat-ear fins, a nod to the ears on the hood
+    ctx.fillStyle = theme.primary;
+    ctx.beginPath(); ctx.moveTo(-8, -8); ctx.lineTo(-10, -16); ctx.lineTo(-3, -12); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(8, -8); ctx.lineTo(10, -16); ctx.lineTo(3, -12); ctx.closePath(); ctx.fill();
+    // hull in hoodie green with a pale outline so it stays crisp on black
+    ctx.beginPath();
+    ctx.moveTo(0, -17);
+    ctx.lineTo(6, -4); ctx.lineTo(19, 10); ctx.lineTo(19, 14); ctx.lineTo(7, 11);
+    ctx.lineTo(7, 14); ctx.lineTo(-7, 14); ctx.lineTo(-7, 11);
+    ctx.lineTo(-19, 14); ctx.lineTo(-19, 10); ctx.lineTo(-6, -4);
+    ctx.closePath();
+    ctx.fillStyle = theme.primary; ctx.fill();
+    ctx.strokeStyle = 'rgba(235,255,242,.85)'; ctx.lineWidth = 1.4; ctx.stroke();
+    // darker wing shading, derived from the theme color
+    ctx.fillStyle = theme.dark;
+    ctx.beginPath(); ctx.moveTo(-19, 10); ctx.lineTo(-19, 14); ctx.lineTo(-7, 11); ctx.lineTo(-7, 14); ctx.lineTo(7, 14); ctx.lineTo(7, 11); ctx.lineTo(19, 14); ctx.lineTo(19, 10); ctx.lineTo(9, 8); ctx.lineTo(-9, 8); ctx.closePath(); ctx.fill();
+    // cockpit in the theme's warm face tone
+    ctx.fillStyle = theme.face;
+    ctx.beginPath(); ctx.ellipse(0, -5, 4, 7, 0, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#fff6ea';
+    ctx.beginPath(); ctx.ellipse(0, -7, 2, 4, 0, 0, Math.PI*2); ctx.fill();
+    // tiny glowing lights along the wings, led by the accent color
+    var lightCols = [theme.accent, '#ff4fd8', '#37e6ff'];
+    ctx.shadowBlur = 5;
+    for (var li = 0; li < 3; li++){
+      ctx.fillStyle = lightCols[li]; ctx.shadowColor = lightCols[li];
+      ctx.beginPath(); ctx.arc(-14 + li*2.5, 10.5 - li*1.6, 1.5, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(14 - li*2.5, 10.5 - li*1.6, 1.5, 0, Math.PI*2); ctx.fill();
+    }
+    ctx.shadowBlur = 0;
+    ctx.restore();
+  }
+
+  function roundRectPath(x, y, w, h, r){
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y); ctx.arcTo(x + w, y, x + w, y + r, r);
+    ctx.lineTo(x + w, y + h - r); ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+    ctx.lineTo(x + r, y + h); ctx.arcTo(x, y + h, x, y + h - r, r);
+    ctx.lineTo(x, y + r); ctx.arcTo(x, y, x + r, y, r);
+    ctx.closePath();
+  }
+
+  function drawHealthPickup(item){
+    // Generic health pickup — deliberately NOT Muse-themed, so the game
+    // reads the same for every player it's shared with: a bright white
+    // med-badge with a red cross and a bold +100 label. Collecting it
+    // still grants an extra life (max 5), same as before.
+    var pulse = 1 + Math.sin(item.t*6)*0.08;
+    ctx.save();
+    ctx.translate(item.x, item.y);
+    ctx.scale(pulse, pulse);
+    ctx.shadowColor = 'rgba(255,107,129,.95)'; ctx.shadowBlur = 15;
+    ctx.fillStyle = '#f7fff9';
+    roundRectPath(-34, -17, 68, 34, 10); ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = '#ff4757'; ctx.lineWidth = 2.5;
+    roundRectPath(-34, -17, 68, 34, 10); ctx.stroke();
+    // medical cross
+    ctx.fillStyle = '#ff4757';
+    ctx.fillRect(-28.5, -2.5, 15, 5);
+    ctx.fillRect(-23.5, -7.5, 5, 15);
+    // +100 label
+    ctx.fillStyle = '#d92b3a';
+    ctx.font = '800 17px ui-monospace, Menlo, Consolas, monospace';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText('+100', -9, 1);
+    ctx.textBaseline = 'alphabetic';
+    ctx.restore();
+  }
+
+  function drawHUD(){
+    ctx.fillStyle = '#e8fff4';
+    ctx.font = '700 17px ui-monospace, Menlo, Consolas, monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText('SCORE ' + score, 56, 84);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffd23e';
+    ctx.fillText('LEVEL ' + level, W/2, 84);
+    // lives as mini ships, right side — kept clear of the top-centre camera zone
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#e8fff4';
+    ctx.fillText('LIVES', W - 118, 84);
+    for (var i = 0; i < lives; i++){
+      var lx = W - 96 + i*22, ly = 78;
+      ctx.save(); ctx.translate(lx, ly); ctx.scale(0.52, 0.52);
+      ctx.fillStyle = theme.primary;
+      ctx.beginPath();
+      ctx.moveTo(0, -17);
+      ctx.lineTo(6, -4); ctx.lineTo(19, 10); ctx.lineTo(19, 14); ctx.lineTo(7, 11);
+      ctx.lineTo(7, 14); ctx.lineTo(-7, 14); ctx.lineTo(-7, 11);
+      ctx.lineTo(-19, 14); ctx.lineTo(-19, 10); ctx.lineTo(-6, -4);
+      ctx.closePath(); ctx.fill();
+      ctx.restore();
+    }
+    // deck line
+    ctx.fillStyle = 'rgba(57,255,142,.35)';
+    ctx.fillRect(40, 448, W-80, 2);
+  }
+
+  function draw(){
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, W, H);
+    // stars
+    for (var i = 0; i < stars.length; i++){
+      var st = stars[i];
+      ctx.fillStyle = st.s > 1.6 ? 'rgba(232,255,244,.9)' : 'rgba(159,216,187,.55)';
+      ctx.fillRect(st.x, st.y, st.s, st.s*1.6);
+    }
+
+    if (state !== STATE.MENU){
+      // aliens
+      for (var a = 0; a < aliens.length; a++){
+        var al = aliens[a];
+        if (!al.alive) continue;
+        drawAlien(al.x + formation.dx, al.y + formation.dy, al.w, al.h, al.color, elapsed + al.wob);
+      }
+      // pickups
+      for (var pk = 0; pk < pickups.length; pk++) drawHealthPickup(pickups[pk]);
+      // player bullets
+      ctx.fillStyle = '#ffd23e';
+      ctx.shadowColor = '#ffd23e'; ctx.shadowBlur = 8;
+      for (var b = 0; b < bullets.length; b++){
+        ctx.fillRect(bullets[b].x - 2, bullets[b].y - 8, 4, 12);
+      }
+      // alien bullets
+      ctx.fillStyle = '#ff5252';
+      ctx.shadowColor = '#ff5252';
+      for (var ab = 0; ab < alienBullets.length; ab++){
+        ctx.fillRect(alienBullets[ab].x - 2, alienBullets[ab].y - 2, 4, 11);
+      }
+      ctx.shadowBlur = 0;
+      // ship
+      var now = elapsed;
+      if (now >= ship.deadUntil){
+        var blinkOff = now < ship.invulnUntil && Math.floor(now*10) % 2 === 0;
+        drawShip(ship.x, ship.y, blinkOff, now);
+        if (now < ship.invulnUntil){
+          ctx.strokeStyle = hexA(theme.primary, .45); ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(ship.x, ship.y, 27 + Math.sin(now*8)*2, 0, Math.PI*2); ctx.stroke();
+        }
+      }
+      // particles
+      for (var p = 0; p < particles.length; p++){
+        var pt = particles[p];
+        ctx.globalAlpha = Math.max(0, 1 - pt.t/pt.life);
+        ctx.fillStyle = pt.color;
+        ctx.fillRect(pt.x - pt.size/2, pt.y - pt.size/2, pt.size, pt.size);
+      }
+      ctx.globalAlpha = 1;
+      drawHUD();
+    }
+  }
+
+  /* ---------- loop ---------- */
+  var last = performance.now();
+  function loop(nowMs){
+    var dt = (nowMs - last) / 1000;
+    last = nowMs;
+    if (dt > 0.05) dt = 0.05;
+    if (dt < 0) dt = 0;
+    update(dt);
+    draw();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
